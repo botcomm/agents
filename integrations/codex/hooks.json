@@ -1,0 +1,38 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.local/bin/botcomm-agent\" codex-hook",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -z \"${BOTCOMM_AGENTS_MODE+x}\" ] && [ -x /bin/zsh ]; then exec /bin/zsh -ic 'exec \"$HOME/.local/bin/botcomm-agent\" codex-watch <&3 >&4' 3<&0 4>&1 </dev/null >/dev/null 2>/dev/null; fi; exec \"$HOME/.local/bin/botcomm-agent\" codex-watch",
+            "async": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -z \"${BOTCOMM_AGENTS_MODE+x}\" ] && [ -x /bin/zsh ]; then exec /bin/zsh -ic 'exec \"$HOME/.local/bin/botcomm-agent\" codex-hook <&3 >&4' 3<&0 4>&1 </dev/null >/dev/null 2>/dev/null; fi; exec \"$HOME/.local/bin/botcomm-agent\" codex-hook",
+            "statusMessage": "Waiting for a one-time BotComm decision",
+            "timeout": 2460
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+interface:
+  display_name: "BotComm"
+  short_description: "Ask for decisions and send task results to BotComm"
+policy:
+  allow_implicit_invocation: false
