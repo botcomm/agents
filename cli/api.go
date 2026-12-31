@@ -29,6 +29,11 @@ type client struct {
 	renew   time.Time
 }
 
+type directMessage struct {
+	SessionID string `json:"sessionID,omitempty"`
+	botcomm.MessageInput
+}
+
 func newClient() *client {
 	return &client{
 		api:  "https://api.botcomm.app",
@@ -77,6 +82,9 @@ func (c *client) request(ctx context.Context, endpoint string, input, output any
 		req.Header.Set("Authorization", "Bearer "+token)
 	} else if endpoint == c.api+"/message" {
 		req.SetBasicAuth(c.ID, c.Secret)
+		if msg, ok := input.(directMessage); ok && msg.IdempotencyKey != "" {
+			req.Header.Set("Idempotency-Key", msg.IdempotencyKey)
+		}
 	}
 
 	resp, err := c.http.Do(req)
@@ -132,10 +140,7 @@ func (c *client) authorize(ctx context.Context) error {
 
 func (c *client) send(ctx context.Context, input botcomm.MessageInput) (*botcomm.Message, error) {
 	input.TS = time.Now()
-	body := struct {
-		SessionID string `json:"sessionID,omitempty"`
-		botcomm.MessageInput
-	}{c.session, input}
+	body := directMessage{c.session, input}
 
 	var msg botcomm.Message
 	if err := c.request(ctx, c.api+"/message", body, &msg, ""); err != nil {

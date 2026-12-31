@@ -1,11 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -79,6 +84,101 @@ func TestCodexLocalOnly(t *testing.T) {
 	}
 }
 
+func TestCodexTurnLock(t *testing.T) {
+	event := codexEvent{Event: "UserPromptSubmit", Session: "thread-1", Turn: "turn-1", Cwd: "/work/BotComm"}
+	other := codexEvent{Session: "thread-1", Turn: "turn-2"}
+	if os.Getenv("BOTCOMM_TEST_WATCHER") == "1" {
+		data, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := codexWatch(context.Background(), bytes.NewReader(data)); err != nil {
+			t.Fatal("duplicate watcher did not exit quietly", err)
+		}
+
+		// Exit without cleanup to simulate a watcher that was killed.
+		if release, err := lockCodexTurn(other); err != nil || release == nil {
+			t.Fatal("blocked a different turn", err)
+		}
+
+		return
+	}
+
+	codexTestEvent(t)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	release, err := lockCodexTurn(event)
+	if err != nil || release == nil {
+		t.Fatal("could not lock turn", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	t.Setenv("BOTCOMM_TEST_WATCHER", "1")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCodexTurnLock$")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("second watcher: %v: %s", err, output)
+	}
+
+	second, err := lockCodexTurn(codexEvent{Session: "thread-2", Turn: event.Turn})
+	if err != nil || second == nil {
+		t.Fatal("blocked a different session", err)
+	}
+
+	second()
+	release()
+	for _, turn := range []codexEvent{event, other} {
+		release, err := lockCodexTurn(turn)
+		if err != nil || release == nil {
+			t.Fatal("could not restart watcher", err)
+		}
+
+		release()
+	}
+}
+
+func TestCodexTurnHandoff(t *testing.T) {
+	event := codexTestEvent(t)
+	event.Turn = "turn-1"
+
+	var active sync.Mutex
+	var workers sync.WaitGroup
+	for range 8 {
+		workers.Add(1)
+
+		go func() {
+			defer workers.Done()
+
+			for range 100 {
+				release, err := lockCodexTurn(event)
+				if err != nil {
+					t.Error(err)
+
+					return
+				}
+
+				if release == nil {
+					continue
+				}
+
+				if !active.TryLock() {
+					release()
+					t.Error("two watchers acquired the same turn")
+
+					return
+				}
+
+				runtime.Gosched()
+				active.Unlock()
+				release()
+			}
+		}()
+	}
+
+	workers.Wait()
+}
+
 func TestWatchTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -97,9 +197,17 @@ func TestWatchTurn(t *testing.T) {
 		defer conn.CloseNow()
 
 		event := codexEvent{Session: "thread-1", Turn: "turn-1", Cwd: "/work/BotComm"}
-		done <- watchTurn(ctx, conn, event, 50*time.Millisecond, func(ctx context.Context, card botcomm.AgentCard) (result, error) {
-			if strings.Contains(card.Summary, "Create the files?") {
+		done <- watchTurn(ctx, conn, event, 50*time.Millisecond, func(ctx context.Context, input botcomm.MessageInput) (result, error) {
+			if strings.Contains(input.Card.Summary, "Create the files?") {
+				if input.IdempotencyKey != codexKey(event.Session, event.Turn, "question", questionMethod, `"request-5"`) {
+					t.Error("unexpected question key")
+				}
+
 				return result{Status: "approved"}, nil
+			}
+
+			if input.IdempotencyKey != codexKey(event.Session, event.Turn, "command", commandMethod, "4") {
+				t.Error("unexpected command key")
 			}
 
 			close(waiting)

@@ -169,7 +169,8 @@ func TestNotify(t *testing.T) {
 	for _, session := range []string{"", "chat"} {
 		c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 			id, secret, ok := r.BasicAuth()
-			if !ok || id != "bot" || secret != "secret" || r.Method != http.MethodPost || r.URL.Path != "/message" {
+			if !ok || id != "bot" || secret != "secret" || r.Method != http.MethodPost ||
+				r.URL.Path != "/message" || r.Header.Get("Idempotency-Key") != "" {
 				t.Error("unexpected request")
 			}
 
@@ -198,7 +199,8 @@ func TestLocalOnly(t *testing.T) {
 		local := make(chan result, 1)
 		local <- result{Status: status}
 
-		got, err := c.wait(context.Background(), question("approve", "Codex", "Continue?"), local, time.Minute, time.Minute, time.Second)
+		card := question("approve", "Codex", "Continue?")
+		got, err := c.wait(context.Background(), botcomm.MessageInput{Card: &card}, local, time.Minute, time.Minute, time.Second)
 		if err != nil || got.Status != status {
 			t.Fatalf("got %+v, %v", got, err)
 		}
@@ -217,6 +219,7 @@ func TestResponses(t *testing.T) {
 		{"wrong reply", "ask", "submitted", "", ""},
 		{"wrong chat", "approve", "approved", "", ""},
 		{"invalid status", "ask", "approved", "", ""},
+		{"already answered", "approve", "approved", "", ""},
 		{"local after delay", "approve", "pending", "approved", "approved"},
 		{"remote won race", "approve", "rejected", "approved", "rejected"},
 		{"interrupt", "approve", "pending", "", ""},
@@ -232,6 +235,10 @@ func TestResponses(t *testing.T) {
 
 			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 				msg := botcomm.Message{ID: "question", SessionID: "chat"}
+				if r.URL.Path != "/message" && r.Header.Get("Idempotency-Key") != "" {
+					t.Error("unexpected idempotency key on", r.URL.Path)
+				}
+
 				switch r.URL.Path {
 				case "/token":
 					if time.Since(start) < time.Millisecond || r.FormValue("grant_type") != "client_credentials" || r.FormValue("client_secret") != "secret" {
@@ -242,7 +249,8 @@ func TestResponses(t *testing.T) {
 
 					return
 				case "/message":
-					if json.NewDecoder(r.Body).Decode(&msg) != nil || msg.Card == nil || msg.Card.Kind != card.Kind ||
+					if r.Header.Get("Idempotency-Key") != "codex-test" || json.NewDecoder(r.Body).Decode(&msg) != nil ||
+						msg.Card == nil || msg.Card.Kind != card.Kind ||
 						msg.Card.ExpiresTS == nil || !msg.Card.ExpiresTS.After(start) {
 						t.Error("invalid question")
 						w.WriteHeader(400)
@@ -251,6 +259,10 @@ func TestResponses(t *testing.T) {
 					}
 
 					msg.Card.Status, msg.Card.Revision = "pending", 1
+					if tc.name == "already answered" {
+						msg.Card.Status, msg.Card.Revision = "approved", 2
+					}
+
 					if tc.local != "" {
 						local <- result{Status: tc.local}
 					}
@@ -297,7 +309,8 @@ func TestResponses(t *testing.T) {
 			})
 			c.ID, c.Secret = "bot", "secret"
 
-			got, err := c.wait(ctx, card, local, time.Millisecond, time.Minute, 5*time.Millisecond)
+			input := botcomm.MessageInput{Card: &card, IdempotencyKey: "codex-test"}
+			got, err := c.wait(ctx, input, local, time.Millisecond, time.Minute, 5*time.Millisecond)
 			if got.Status != tc.want || (err == nil) != (tc.want != "") || got.Status == "submitted" && got.Answer != "example" {
 				t.Fatalf("got %+v, %v", got, err)
 			}

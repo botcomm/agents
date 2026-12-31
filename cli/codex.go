@@ -34,17 +34,26 @@ var (
 	privateCommand = regexp.MustCompile(`(?i)(password|passwd|secret|token|credential|authorization|bearer|private.key|api[_-]?key|access.key|cookie|\.env\b|\.ssh|/users/|/home/|https?://|\bgh[pousr]_|\bsk-|\bAKIA|--auth\b|--user\b|[a-z0-9_+/=-]{40,})`)
 )
 
+func codexCacheDir() (string, error) {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(dir, "botcomm", "codex"), nil
+}
+
 func codexSettings(event codexEvent) (settings, error) {
 	if !sessionName.MatchString(event.Session) {
 		return settings{}, errors.New("invalid Codex session")
 	}
 
-	dir, err := os.UserCacheDir()
+	dir, err := codexCacheDir()
 	if err != nil {
 		return settings{}, err
 	}
 
-	path := filepath.Join(dir, "botcomm", "codex", event.Session+".json")
+	path := filepath.Join(dir, event.Session+".json")
 	if event.Event == "UserPromptSubmit" {
 		args := strings.Fields(event.Prompt)
 		if len(args) == 0 || args[0] != "$botcomm" {
@@ -64,7 +73,7 @@ func codexSettings(event codexEvent) (settings, error) {
 			}
 		}
 
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		if err := os.MkdirAll(dir, 0700); err != nil {
 			return settings{}, err
 		}
 
@@ -99,7 +108,7 @@ func localOnly(text string) bool {
 	}) >= 0
 }
 
-type codexQuestion func(context.Context, botcomm.AgentCard) (result, error)
+type codexQuestion func(context.Context, botcomm.MessageInput) (result, error)
 
 func codexHook(ctx context.Context, input io.Reader, output io.Writer, approve codexQuestion) error {
 	var event codexEvent
@@ -136,7 +145,7 @@ func codexHook(ctx context.Context, input io.Reader, output io.Writer, approve c
 		return nil
 	}
 
-	reply, err := approve(ctx, card)
+	reply, err := approve(ctx, botcomm.MessageInput{Card: &card})
 	decision := map[string]string{"behavior": "deny"}
 	if err != nil || ctx.Err() != nil {
 		decision["message"] = "BotComm could not confirm approval. Check the connection and agent settings."
@@ -167,11 +176,11 @@ func commandCard(cwd, command, reason string) (botcomm.AgentCard, bool) {
 	return question("approve", "Codex · "+project, text), true
 }
 
-func sendCodexQuestion(ctx context.Context, card botcomm.AgentCard) (result, error) {
+func sendCodexQuestion(ctx context.Context, input botcomm.MessageInput) (result, error) {
 	c := newClient()
 	if err := c.configure(); err != nil {
 		return result{}, err
 	}
 
-	return c.wait(ctx, card, nil, 0, 30*time.Minute, 2*time.Second)
+	return c.wait(ctx, input, nil, 0, 30*time.Minute, 2*time.Second)
 }

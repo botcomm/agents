@@ -217,7 +217,7 @@ func question(cmd, title, text string) botcomm.AgentCard {
 	return card
 }
 
-func (c *client) wait(ctx context.Context, card botcomm.AgentCard, local <-chan result, delay, timeout, interval time.Duration) (result, error) {
+func (c *client) wait(ctx context.Context, input botcomm.MessageInput, local <-chan result, delay, timeout, interval time.Duration) (result, error) {
 	if local != nil {
 		select {
 		case reply := <-local:
@@ -242,9 +242,10 @@ func (c *client) wait(ctx context.Context, card botcomm.AgentCard, local <-chan 
 	defer cancel()
 
 	expires, _ := ctx.Deadline()
+	card := input.Card
 	card.ExpiresTS = &expires
 
-	msg, err := c.send(ctx, botcomm.MessageInput{Card: &card})
+	msg, err := c.send(ctx, input)
 	if err != nil {
 		return result{}, err
 	}

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -17,6 +19,7 @@ import (
 	botcomm "github.com/botcomm/go-client"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/gofrs/flock"
 )
 
 type codexMessage struct {
@@ -54,6 +57,47 @@ type codexRequest struct {
 	} `json:"questions"`
 }
 
+func codexKey(parts ...string) string {
+	data, _ := json.Marshal(parts)
+
+	return fmt.Sprintf("codex-%x", sha256.Sum256(data))
+}
+
+func lockCodexTurn(event codexEvent) (func(), error) {
+	dir, err := codexCacheDir()
+	if err != nil {
+		return nil, err
+	}
+
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+
+	// Serialize opening and removing turn locks so a new watcher cannot lock an unlinked file.
+	guard := flock.New(filepath.Join(dir, "watchers.lock"), flock.SetPermissions(0600))
+	if err := guard.Lock(); err != nil {
+		return nil, err
+	}
+
+	defer guard.Close()
+
+	path := filepath.Join(dir, codexKey(event.Session, event.Turn)+".lock")
+	lock := flock.New(path, flock.SetPermissions(0600))
+	locked, err := lock.TryLock()
+	if err != nil || !locked {
+		return nil, err
+	}
+
+	return func() {
+		err := guard.Lock()
+		_ = lock.Close()
+		if err == nil {
+			_ = os.Remove(path)
+			_ = guard.Close()
+		}
+	}, nil
+}
+
 func codexWatch(ctx context.Context, input io.Reader) error {
 	var event codexEvent
 	if err := json.NewDecoder(input).Decode(&event); err != nil {
@@ -73,6 +117,13 @@ func codexWatch(ctx context.Context, input io.Reader) error {
 	if err != nil || cfg.Mode != "fallback" || cfg.Delay < 1 || cfg.Delay > 600 {
 		return err
 	}
+
+	release, err := lockCodexTurn(event)
+	if err != nil || release == nil {
+		return err
+	}
+
+	defer release()
 
 	home := os.Getenv("CODEX_HOME")
 	if home == "" {
@@ -275,7 +326,10 @@ func watchTurn(ctx context.Context, conn *websocket.Conn, event codexEvent, dela
 			case <-time.After(delay):
 			}
 
-			reply, err := ask(requestCtx, card)
+			reply, err := ask(requestCtx, botcomm.MessageInput{
+				Card:           &card,
+				IdempotencyKey: codexKey(req.ThreadID, req.TurnID, req.ItemID, msg.Method, id),
+			})
 			if err != nil || requestCtx.Err() != nil {
 				return
 			}

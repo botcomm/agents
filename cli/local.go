@@ -21,7 +21,7 @@ func (c *client) ask(ctx context.Context, card botcomm.AgentCard, delay, timeout
 		local = prompt(ctx, card, stdin)
 	}
 
-	reply, err := c.wait(ctx, card, local, delay, timeout, 2*time.Second)
+	reply, err := c.wait(ctx, botcomm.MessageInput{Card: &card}, local, delay, timeout, 2*time.Second)
 	cancel()
 
 	if local != nil && !stdin {

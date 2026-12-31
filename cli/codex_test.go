@@ -83,8 +83,9 @@ func TestCodexApproval(t *testing.T) {
 		{"approved", context.DeadlineExceeded, "deny"},
 		{"", errors.New("offline"), "deny"},
 	} {
-		got := callHook(t, event, func(_ context.Context, card botcomm.AgentCard) (result, error) {
-			if card.Kind != "approval" || card.Title != "Codex · BotComm" ||
+		got := callHook(t, event, func(_ context.Context, input botcomm.MessageInput) (result, error) {
+			card := input.Card
+			if input.IdempotencyKey != "" || card == nil || card.Kind != "approval" || card.Title != "Codex · BotComm" ||
 				!strings.Contains(card.Summary, testCommand) || !strings.Contains(card.Summary, event.Input.Description) {
 				t.Fatalf("unexpected card %+v", card)
 			}
@@ -156,7 +157,7 @@ func TestCodexOverrides(t *testing.T) {
 			t.Fatalf("got settings %+v for %s: %v", cfg, tc.input, err)
 		}
 
-		got := callHook(t, event, func(_ context.Context, _ botcomm.AgentCard) (result, error) {
+		got := callHook(t, event, func(_ context.Context, _ botcomm.MessageInput) (result, error) {
 			return result{Status: "rejected"}, nil
 		})
 		if got != tc.want {
